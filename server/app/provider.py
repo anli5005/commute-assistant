@@ -1,0 +1,69 @@
+from dataclasses import dataclass
+from datetime import datetime
+from localized_str import LocalizedStr
+from typing import Protocol
+
+
+# e.g. Times Sq-42 St
+@dataclass
+class ProviderStopData:
+    stop_id: str
+    stop_name: LocalizedStr | None
+    stop_lat: float | None
+    stop_lon: float | None
+
+    timetable_groups: list[ProviderTimetableGroupData]
+
+
+# e.g. 1/2/3 platforms at Times Sq
+@dataclass
+class ProviderTimetableGroupData:
+    group_id: str
+    group_title: LocalizedStr | None
+
+    timetables: list[ProviderTimetableData]
+
+
+# e.g. Downtown 1/2/3 at Times Sq
+@dataclass
+class ProviderTimetableData:
+    timetable_id: str
+    timetable_title: LocalizedStr | None
+
+    route_ids: list[str]
+
+
+# e.g. the 1 train
+@dataclass
+class ProviderRouteData:
+    route_id: str
+    route_abbreviation: str
+    route_name: LocalizedStr
+    route_accessibility_name: LocalizedStr | None
+
+
+# e.g. the 13:37 uptown 1 at Times Sq
+@dataclass
+class ProviderDepartureData:
+    departure_id: str
+
+    departure_scheduled_time: datetime | None
+    departure_actual_time: datetime | None
+    departure_platform: str
+    departure_headsign: LocalizedStr | None
+
+    route_id: str
+
+    is_pending: bool
+    is_delayed: bool
+
+    updated_at: datetime | None
+
+
+class Provider(Protocol):
+    provider_id: str
+
+    def get_routes(self) -> list[ProviderRouteData]: ...
+    def get_stops(self) -> list[ProviderStopData]: ...
+    def get_stop(self, stop_id: str) -> ProviderStopData | None: ...
+    def get_departures(self, timetable_id: str) -> list[ProviderDepartureData] | None: ...
