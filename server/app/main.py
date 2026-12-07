@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from pathlib import Path
 from provider import Provider
-from providers.mta_subway import MTASubwayProvider
+from providers.mta.subway import MTASubwayProvider
 from pydantic import BaseModel
 from localized_str import LocalizedStr
 from typing import overload, Union
