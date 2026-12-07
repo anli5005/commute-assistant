@@ -1,7 +1,22 @@
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from localized_str import LocalizedStr
+from pydantic import BaseModel
 from typing import Protocol
+
+
+class ServicePatternStyle(StrEnum):
+    LOCAL = "local"
+    EXPRESS = "express"
+    SEMI_EXPRESS = "semi_express"
+    LIMITED_EXPRESS = "limited_express"
+    AIRPORT = "airport"
+
+
+class ServicePatternDescription(BaseModel):
+    pattern_style: ServicePatternStyle | None
+    pattern_name: LocalizedStr
 
 
 # e.g. Times Sq-42 St
@@ -13,6 +28,7 @@ class ProviderStopData:
     stop_lon: float | None
 
     timetable_groups: list[ProviderTimetableGroupData]
+    default_group_ids: list[str]
 
 
 # e.g. 1/2/3 platforms at Times Sq
@@ -29,6 +45,7 @@ class ProviderTimetableGroupData:
 class ProviderTimetableData:
     timetable_id: str
     timetable_title: LocalizedStr | None
+    timetable_disposition: str | None
 
     route_ids: list[str]
 
@@ -50,6 +67,7 @@ class ProviderDepartureData:
     departure_scheduled_time: datetime | None
     departure_actual_time: datetime | None
     departure_platform: str
+    departure_service_pattern: ServicePatternDescription | None
     departure_headsign: LocalizedStr | None
 
     route_id: str
