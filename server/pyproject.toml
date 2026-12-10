@@ -12,4 +12,5 @@ dependencies = [
     "protobuf>=7.36.2",
     "pydantic>=2.14.4",
     "rich>=15.0.0",
+    "whenever>=0.11.0",
 ]

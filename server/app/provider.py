@@ -1,9 +1,9 @@
 from dataclasses import dataclass
-from datetime import datetime
 from enum import StrEnum
 from localized_str import LocalizedStr
 from pydantic import BaseModel
 from typing import Protocol
+from whenever import Instant
 
 
 class ServicePatternStyle(StrEnum):
@@ -26,6 +26,7 @@ class ProviderStopData:
     stop_name: LocalizedStr | None
     stop_lat: float | None
     stop_lon: float | None
+    timezone: str
 
     timetable_groups: list[ProviderTimetableGroupData]
     default_group_ids: list[str]
@@ -63,19 +64,18 @@ class ProviderRouteData:
 @dataclass
 class ProviderDepartureData:
     departure_id: str
-
-    departure_scheduled_time: datetime | None
-    departure_actual_time: datetime | None
-    departure_platform: str
-    departure_service_pattern: ServicePatternDescription | None
-    departure_headsign: LocalizedStr | None
-
     route_id: str
 
-    is_pending: bool
-    is_delayed: bool
+    departure_scheduled_time: Instant | None = None
+    departure_actual_time: Instant | None = None
+    departure_platform: str | None = None
+    departure_service_pattern: ServicePatternDescription | None = None
+    departure_headsign: LocalizedStr | None = None
 
-    updated_at: datetime | None
+    is_pending: bool = False
+    is_delayed: bool = False
+
+    updated_at: Instant | None = None
 
 
 class Provider(Protocol):
@@ -85,3 +85,5 @@ class Provider(Protocol):
     def get_stops(self) -> list[ProviderStopData]: ...
     def get_stop(self, stop_id: str) -> ProviderStopData | None: ...
     def get_departures(self, timetable_id: str) -> list[ProviderDepartureData] | None: ...
+
+    async def fetch_loop(self) -> None: ...

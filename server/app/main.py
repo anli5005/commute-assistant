@@ -1,17 +1,34 @@
-from fastapi import FastAPI
+import logging
+logging.basicConfig(level=logging.INFO)
+
+import asyncio
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Depends, HTTPException
 from pathlib import Path
-from provider import Provider
+from provider import Provider, ServicePatternDescription
 from providers.mta.subway import MTASubwayProvider
 from pydantic import BaseModel
 from localized_str import LocalizedStr
-from typing import overload, Union
+from typing import Annotated, overload
+from whenever import Instant
 
 data_dir = Path(__file__).resolve().parent.parent / "data"
 providers: list[Provider] = [
     MTASubwayProvider(data_dir / "mta/gtfs_subway")
 ]
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    tasks: list[asyncio.Task] = []
+    for provider in providers:
+        tasks.append(asyncio.create_task(provider.fetch_loop()))
+
+    yield
+
+    for task in tasks:
+        task.cancel()
+
+app = FastAPI(lifespan=lifespan)
 
 @overload
 def resolve(lstr: LocalizedStr) -> str: ...
@@ -49,8 +66,25 @@ class StopListing(BaseModel):
     stop_name: str | None
     stop_lat: float | None
     stop_lon: float | None
+    timezone: str
     timetable_groups: list[TimetableGroupListing]
     default_group_ids: list[str]
+
+
+class DepartureListing(BaseModel):
+    departure_id: str
+    route_id: str
+
+    departure_scheduled_time: Instant | None
+    departure_actual_time: Instant | None
+    departure_platform: str | None
+    departure_service_pattern: ServicePatternDescription | None
+    departure_headsign: str | None
+
+    is_pending: bool
+    is_delayed: bool
+
+    updated_at: Instant | None
 
 
 @app.get("/routes")
@@ -94,8 +128,41 @@ def get_stops() -> list[StopListing]:
                 stop_name=resolve(stop.stop_name),
                 stop_lat=stop.stop_lat,
                 stop_lon=stop.stop_lon,
+                timezone=stop.timezone,
                 timetable_groups=groups,
                 default_group_ids=stop.default_group_ids
             ))
 
     return stops
+
+def provider_dependency(provider_id: str) -> Provider:
+    for provider in providers:
+        if provider.provider_id == provider_id:
+            return provider
+
+    raise HTTPException(status_code=404, detail=f"Provider with id {provider_id} not found")
+
+PathProvider = Annotated[Provider, Depends(provider_dependency)]
+
+@app.get("/providers/{provider_id}/departures/{timetable_id}")
+def get_departures(provider: PathProvider, timetable_id: str) -> list[DepartureListing]:
+    departures = provider.get_departures(timetable_id)
+    if departures is None:
+        raise HTTPException(status_code=404, detail=f"Timetable with id {timetable_id} not found")
+
+    result = []
+    for departure in departures:
+        result.append(DepartureListing(
+            departure_id=departure.departure_id,
+            route_id=departure.route_id,
+            departure_scheduled_time=departure.departure_scheduled_time,
+            departure_actual_time=departure.departure_actual_time,
+            departure_platform=departure.departure_platform,
+            departure_service_pattern=departure.departure_service_pattern,
+            departure_headsign=resolve(departure.departure_headsign),
+            is_pending=departure.is_pending,
+            is_delayed=departure.is_delayed,
+            updated_at=departure.updated_at,
+        ))
+
+    return result

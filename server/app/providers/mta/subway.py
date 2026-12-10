@@ -2,22 +2,23 @@ from provider import Provider, ProviderRouteData, ProviderStopData, ProviderDepa
 from providers.mta.subway_quirks import route_ids_for_stop
 from localized_str import LocalizedStr
 
+import asyncio
+import aiohttp
 from collections import defaultdict, deque
 from dataclasses import dataclass
 import functools
+from google.transit import gtfs_realtime_pb2
+import logging
 from pathlib import Path
 import polars as pl
+from whenever import Instant
+
+logger = logging.getLogger(__name__)
 
 routes_schema = pl.Schema({
     "route_id": pl.String(),
     "route_short_name": pl.String(),
     "route_long_name": pl.String(),
-})
-
-stop_times_schema = pl.Schema({
-    "trip_id": pl.String(),
-    "departure_time": pl.String(),
-    "stop_id": pl.String(),
 })
 
 stops_schema = pl.Schema({
@@ -31,14 +32,6 @@ stops_schema = pl.Schema({
 transfers_schema = pl.Schema({
     "from_stop_id": pl.String(),
     "to_stop_id": pl.String(),
-})
-
-trips_schema = pl.Schema({
-    "route_id": pl.String(),
-    "trip_id": pl.String(),
-    "service_id": pl.String(),
-    "trip_headsign": pl.String(),
-    "direction_id": pl.String(),
 })
 
 def en(value: str) -> LocalizedStr:
@@ -73,6 +66,59 @@ class MTASubwayTimetableGroup:
             group_title=self.group_title,
             timetables=[t.convert_to_provider_timetable_data() for t in self.timetables],
         )
+
+
+@dataclass
+class MTASubwayDeparture:
+    timetable_id: str
+    departure_time: Instant | None
+    headsign: str | None
+
+    @classmethod
+    def from_stop_time_update(cls, update: gtfs_realtime_pb2.TripUpdate.StopTimeUpdate) -> "MTASubwayDeparture":
+        departure_time = None
+        if update.HasField("departure"):
+            departure_time = Instant.from_timestamp(update.departure.time)
+        elif update.HasField("arrival"):
+            departure_time = Instant.from_timestamp(update.arrival.time)
+
+        headsign = None
+        if update.HasField("stop_time_properties"):
+            headsign = update.stop_time_properties.stop_headsign
+        
+        return cls(
+            timetable_id=update.stop_id,
+            departure_time=departure_time,
+            headsign=headsign,
+        )
+
+
+@dataclass
+class MTASubwayTrip:
+    trip_id: str
+    route_id: str
+    headsign: str | None
+    departures: list[MTASubwayDeparture]
+
+    @classmethod
+    def from_trip_update(cls, update: gtfs_realtime_pb2.TripUpdate) -> "MTASubwayTrip":
+        trip_id = update.trip.trip_id
+        route_id = update.trip.route_id
+        
+        headsign = None
+        if update.HasField("trip_properties"):
+            headsign = update.trip_properties.trip_headsign
+
+        departures = [MTASubwayDeparture.from_stop_time_update(u) for u in update.stop_time_update]
+
+        return cls(
+            trip_id=trip_id,
+            route_id=route_id,
+            headsign=headsign,
+            departures=departures,
+        )
+
+
 
 @dataclass
 class MTASubwayStop:
@@ -135,19 +181,32 @@ class MTASubwayProvider(Provider):
     provider_id = "mta-subway"
 
     routes_df: pl.DataFrame
-    stop_times_df: pl.DataFrame
     stops_df: pl.DataFrame
     transfers_df: pl.DataFrame
     trips_df: pl.DataFrame
+
+    realtime_feeds = [
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-ace",
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-bdfm",
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-g",
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-jz",
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-nqrw",
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-l",
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs",
+        "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2Fgtfs-si",
+    ]
+
+    realtime_trips: dict[str, MTASubwayTrip] = {}
+    timetable_ids_to_trip_ids: dict[str, set[str]] = {}
+
+    tz = "America/New_York"
 
     def __init__(self, data_path: Path):
         self.data_path = data_path
 
         self.routes_df = pl.read_csv(data_path / "routes.txt", schema=routes_schema, infer_schema=False, extra_columns="ignore")
-        self.stop_times_df = pl.read_csv(data_path / "stop_times.txt", infer_schema=False)
         self.stops_df = pl.read_csv(data_path / "stops.txt", schema=stops_schema, infer_schema=False, extra_columns="ignore")
-        self.transfers_df = pl.read_csv(data_path / "transfers.txt", infer_schema=False)
-        self.trips_df = pl.read_csv(data_path / "trips.txt", infer_schema=False)
+        self.transfers_df = pl.read_csv(data_path / "transfers.txt", schema=transfers_schema, infer_schema=False, extra_columns="ignore")
 
     @functools.cache
     def stops(self) -> dict[str, MTASubwayStop]:
@@ -223,6 +282,7 @@ class MTASubwayProvider(Provider):
             stop_name=en(stop.stop_name),
             stop_lat=stop.stop_lat,
             stop_lon=stop.stop_lon,
+            timezone=self.tz,
             timetable_groups=[group.convert_to_provider_timetable_group_data() for group in timetable_groups],
             default_group_ids=[group.group_id for group in stop.timetable_groups()]
         )
@@ -235,4 +295,94 @@ class MTASubwayProvider(Provider):
         return self.convert_stop_to_provider_data(stop) if stop is not None else None
 
     def get_departures(self, timetable_id: str) -> list[ProviderDepartureData] | None:
+        if len(timetable_id) < 1:
+            return None
+        
+        stop = self.stops()[timetable_id[:-1]]
+        if not stop:
+            return None
+
+        timetable = None
+        for group in stop.timetable_groups():
+            for t in group.timetables:
+                if t.timetable_id == timetable_id:
+                    timetable = t
+                    break
+            if timetable:
+                break
+        if not timetable:
+            return None
+
+        trip_ids = self.timetable_ids_to_trip_ids.get(timetable_id)
+        if not trip_ids:
+            return []
+
+        departures = []
+        for trip_id in trip_ids:
+            trip = self.realtime_trips.get(trip_id)
+            if not trip:
+                continue
+
+            for departure in trip.departures:
+                if departure.timetable_id == timetable_id:
+                    headsign = None
+                    if departure.headsign:
+                        headsign = en(departure.headsign)
+                    elif trip.headsign:
+                        headsign = en(trip.headsign)
+                    
+                    departures.append(
+                        ProviderDepartureData(
+                            departure_id=f"{trip.trip_id}-{timetable_id}",
+                            route_id=trip.route_id,
+                            departure_actual_time=departure.departure_time,
+                            departure_headsign=headsign,
+                        )
+                    )
+
+        departures.sort(key=lambda d: d.departure_actual_time or d.departure_scheduled_time)
+        
+        return departures
+
+
+    async def fetch_feed(self, session: aiohttp.ClientSession, feed_url: str) -> gtfs_realtime_pb2.FeedMessage | None:
+        try:
+            async with session.get(feed_url) as response:
+                if response.status == 200:
+                    feed = gtfs_realtime_pb2.FeedMessage()
+                    feed.ParseFromString(await response.read())
+                    return feed
+        except Exception as e:
+            logger.error(f"Failed to fetch feed {feed_url}: {e}")
         return None
+
+    async def fetch_loop(self) -> None:
+        while True:
+            async with aiohttp.ClientSession() as session:
+                tasks = [self.fetch_feed(session, feed) for feed in self.realtime_feeds]
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+                logger.info("Fetched feeds")
+
+            trips = {}
+            trip_index = {}
+
+            for feed in results:
+                if isinstance(feed, gtfs_realtime_pb2.FeedMessage):
+                    try:
+                        for entity in feed.entity:
+                            if entity.HasField("trip_update"):
+                                update = entity.trip_update
+                                trip = MTASubwayTrip.from_trip_update(update)
+                                trips[trip.trip_id] = trip
+                                for departure in trip.departures:
+                                    if departure.timetable_id not in trip_index:
+                                        trip_index[departure.timetable_id] = set()
+                                    trip_index[departure.timetable_id].add(trip.trip_id)
+                    except Exception as e:
+                        logger.error(f"Failed to process feed: {e}")
+
+            logger.info(f"Fetched {len(trips)} trips")
+            self.realtime_trips = trips
+            self.timetable_ids_to_trip_ids = trip_index
+
+            await asyncio.sleep(15)
