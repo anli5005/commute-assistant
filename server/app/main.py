@@ -79,6 +79,7 @@ class DepartureListing(BaseModel):
     departure_actual_time: Instant | None
     departure_platform: str | None
     departure_service_pattern: ServicePatternDescription | None
+    departure_direction: str | None
     departure_headsign: str | None
 
     is_pending: bool
@@ -159,6 +160,7 @@ def get_departures(provider: PathProvider, timetable_id: str) -> list[DepartureL
             departure_actual_time=departure.departure_actual_time,
             departure_platform=departure.departure_platform,
             departure_service_pattern=departure.departure_service_pattern,
+            departure_direction=resolve(departure.departure_direction),
             departure_headsign=resolve(departure.departure_headsign),
             is_pending=departure.is_pending,
             is_delayed=departure.is_delayed,

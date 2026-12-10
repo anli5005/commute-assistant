@@ -70,6 +70,7 @@ class ProviderDepartureData:
     departure_actual_time: Instant | None = None
     departure_platform: str | None = None
     departure_service_pattern: ServicePatternDescription | None = None
+    departure_direction: LocalizedStr | None = None
     departure_headsign: LocalizedStr | None = None
 
     is_pending: bool = False

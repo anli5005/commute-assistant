@@ -101,14 +101,20 @@ class MTASubwayTrip:
     departures: list[MTASubwayDeparture]
 
     @classmethod
-    def from_trip_update(cls, update: gtfs_realtime_pb2.TripUpdate) -> "MTASubwayTrip":
+    def from_trip_update(cls, update: gtfs_realtime_pb2.TripUpdate, stops: dict[str, MTASubwayStop]) -> "MTASubwayTrip":
         trip_id = update.trip.trip_id
         route_id = update.trip.route_id
         
         headsign = None
         if update.HasField("trip_properties"):
             headsign = update.trip_properties.trip_headsign
-
+        elif len(update.stop_time_update) > 0:
+            last_stop = update.stop_time_update[-1].stop_id
+            if len(last_stop) > 0:
+                last_stop = last_stop[:-1]
+            if last_stop in stops:
+                headsign = stops[last_stop].stop_name
+        
         departures = [MTASubwayDeparture.from_stop_time_update(u) for u in update.stop_time_update]
 
         return cls(
@@ -330,12 +336,15 @@ class MTASubwayProvider(Provider):
                         headsign = en(departure.headsign)
                     elif trip.headsign:
                         headsign = en(trip.headsign)
+
+                    direction = timetable.timetable_title
                     
                     departures.append(
                         ProviderDepartureData(
                             departure_id=f"{trip.trip_id}-{timetable_id}",
                             route_id=trip.route_id,
                             departure_actual_time=departure.departure_time,
+                            departure_direction=direction,
                             departure_headsign=headsign,
                         )
                     )
@@ -372,7 +381,7 @@ class MTASubwayProvider(Provider):
                         for entity in feed.entity:
                             if entity.HasField("trip_update"):
                                 update = entity.trip_update
-                                trip = MTASubwayTrip.from_trip_update(update)
+                                trip = MTASubwayTrip.from_trip_update(update, self.stops())
                                 trips[trip.trip_id] = trip
                                 for departure in trip.departures:
                                     if departure.timetable_id not in trip_index:
